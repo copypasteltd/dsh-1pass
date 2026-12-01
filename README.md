@@ -48,9 +48,21 @@ Current source version: **1.12.2**; this describes the source tree, **not a clai
 ### Requirements
 
 - **Node.js >= 20** and a compatible DeepSeek Harness installation for the plugin UI/model tools.
-- npm or pnpm for source builds; **Git on PATH** for the Git sync channel.
+- Source builds require **Node.js 22.18+ (22.x) or 24.11+** for the locked build toolchain, plus npm or pnpm; **Git on PATH** is needed for the Git sync channel.
 - Optional **playwright-core** and an available supported browser for opening manual browser-login sessions. Ordinary CLI reads do not require a browser.
 - The package's declared DSH peer services must be provided by the host/profile; a standalone CLI read does not start the DSH GUI.
+
+### Install the published fork release
+
+The published fork build is **v1.11.0**. Download the prebuilt package from [this repository's GitHub Release](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.11.0), then install the downloaded file into your actual profile:
+
+~~~sh
+dsh plugin --profile web add ./dsh-vault-1.11.0.tgz
+~~~
+
+Package: [dsh-vault-1.11.0.tgz](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.11.0/dsh-vault-1.11.0.tgz). SHA-256: `248736e0990facf82655580afb350dffd96a02cb30c6685fe4122ef23eace13c` (also recorded in the Release's `release.sha256.txt`). This release includes the password-management workbench and opt-in encrypted cloud backups; it does **not** include the later 1.12.x cloud-sync and quick-import implementation described below.
+
+The npm name `dsh-vault` belongs to the upstream release line. A bare registry install does not select this fork; use the exact fork release asset above or build this repository explicitly. Do not install the upstream and this fork together: both register the same package/plugin name.
 
 ### Build this repository
 

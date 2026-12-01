@@ -48,9 +48,21 @@
 ### 环境要求
 
 - **Node.js >= 20**；插件 GUI 与模型工具需要兼容的 DeepSeek Harness。
-- 源码构建使用 npm 或 pnpm；Git 同步通道需要 PATH 中可用的 **Git**。
+- 锁定的构建工具链要求 **Node.js 22.18+（22.x）或 24.11+**，并使用 npm 或 pnpm；Git 同步通道需要 PATH 中可用的 **Git**。
 - 打开手动登录窗口需要可选的 **playwright-core** 与可用浏览器；普通 CLI 读取不需要浏览器。
 - 软件包声明的 DSH peer 服务由宿主／profile 提供；独立 CLI 读取不会启动 DSH GUI。
+
+### 安装本分支已发布版本
+
+本分支当前公开的预构建版本是 **v1.11.0**。从[本仓库 GitHub Release](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.11.0) 下载安装包，然后把本地文件安装到你实际使用的 profile：
+
+~~~sh
+dsh plugin --profile web add ./dsh-vault-1.11.0.tgz
+~~~
+
+安装包：[dsh-vault-1.11.0.tgz](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.11.0/dsh-vault-1.11.0.tgz)。SHA-256：`248736e0990facf82655580afb350dffd96a02cb30c6685fe4122ef23eace13c`，与 Release 附件 `release.sha256.txt` 一致。该版本包含密码管理工作台与可选的加密云备份，**不包含**下文介绍的后续 1.12.x 云同步与快速导入实现。
+
+`dsh-vault` 这个 npm 包名属于上游发布线，直接按包名安装不会选择本分支。请使用上述本分支固定发行附件，或显式构建本仓库。上游与本分支使用相同包名／插件名，不要同时启用两份。
 
 ### 构建当前仓库
 
