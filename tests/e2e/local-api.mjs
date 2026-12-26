@@ -95,6 +95,10 @@ try {
 }
 
 async function testStandalone(item) {
+  // The preceding search schedules a debounced write for the first GUI vault.
+  // Drain its audit queue before measuring what the standalone reader changes.
+  await gateway.switchVault('default')
+  assert.equal((await gateway.lock()).locked, true)
   const { readSession } = await import('../../lib/local-api-session.js')
   const lock = file + '.lock'
   await writeFile(lock, 'synthetic-writer', { flag: 'wx' })

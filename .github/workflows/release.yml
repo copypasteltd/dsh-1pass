@@ -1,17 +1,24 @@
 name: Publish 1pass Release
 on:
   push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
     tags: ['v*.*.*']
   workflow_dispatch:
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.13.0' }}
 permissions:
   contents: read
 concurrency:
-  group: onepass-release-${{ github.ref }}
+  group: onepass-release-${{ github.ref_type == 'tag' && github.ref_name || 'v1.13.0' }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    if: github.ref_type == 'tag'
+    if: >-
+      github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'f5aebd032d37d44b7d6074a039c04a46a9059e9b' && github.event.head_commit.message == 'ci: retry v1.13.0 after isolating audit writers')
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -22,13 +29,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
-      - name: Require a stable version tag, main history and matching notes
+      - name: Verify release tag, original source and notes
+        id: source
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
-          git merge-base --is-ancestor HEAD origin/main
-          test -s "docs/release-$GITHUB_REF_NAME.md"
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$RELEASE_TAG" = "v$(node -p 'require("./package.json").version')"
+          commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          test -s "docs/release-$RELEASE_TAG.md"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$commit" = "$(git rev-parse HEAD)"
+          else
+            # This retry may only change CI and the regression harness, never the product.
+            test "$commit" = "f5aebd032d37d44b7d6074a039c04a46a9059e9b"
+            test "$(git rev-parse HEAD^)" = "$commit"
+            git diff --exit-code --no-renames "$commit" HEAD -- . ':(exclude).github/workflows/release.yml' ':(exclude)tests/e2e/local-api.mjs'
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Install locked dependencies
         run: |
           npm install --global pnpm@10.13.1
@@ -40,16 +58,17 @@ jobs:
           pnpm exec vitest run --maxWorkers=2 --testTimeout=30000
           pnpm scan:secrets
           pnpm scan:dead
-      - name: Package, validate and test the unpacked CLI with synthetic data
+      - name: Pack the verified npm tarball
         run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          out="release-artifacts/$GITHUB_REF_NAME"
-          mkdir -p "$out"
-          npm pack --ignore-scripts --pack-destination "$out"
-          python3 scripts/package-release.py "$GITHUB_REF_NAME"
-          node tests/e2e/local-api.mjs "$out/check/1pass-local-$version/package"
-          (cd "$out" && sha256sum --strict -c release.sha256.txt)
+          mkdir -p "release-artifacts/$RELEASE_TAG"
+          npm pack --ignore-scripts --pack-destination "release-artifacts/$RELEASE_TAG"
+      - name: Validate distribution files and create portable ZIP
+        run: python3 scripts/package-release.py "$RELEASE_TAG"
+      - name: Test the fixed-port service and unpacked CLI with synthetic data
+        run: node tests/e2e/local-api.mjs "release-artifacts/$RELEASE_TAG/check/1pass-local-${RELEASE_TAG#v}/package"
+      - name: Check archive digests and tracked tree
+        run: |
+          (cd "release-artifacts/$RELEASE_TAG" && sha256sum --strict -c release.sha256.txt)
           git diff --exit-code
       - uses: actions/upload-artifact@v4
         with:
@@ -57,9 +76,9 @@ jobs:
           if-no-files-found: error
           retention-days: 5
           path: |
-            release-artifacts/${{ github.ref_name }}/*.tgz
-            release-artifacts/${{ github.ref_name }}/*.zip
-            release-artifacts/${{ github.ref_name }}/release.sha256.txt
+            release-artifacts/${{ env.RELEASE_TAG }}/*.tgz
+            release-artifacts/${{ env.RELEASE_TAG }}/*.zip
+            release-artifacts/${{ env.RELEASE_TAG }}/release.sha256.txt
 
   publish:
     needs: verify
@@ -79,9 +98,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$VERIFIED_COMMIT"
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$tag" <<< "$existing"; then
+            echo "Release $tag already exists; refusing to replace it." >&2
+            exit 1
+          fi
           version="${tag#v}"
           notes="docs/release-$tag.md"
           title="$(head -n 1 "$notes")"
