@@ -1,6 +1,6 @@
 {
   "name": "dsh-vault",
-  "version": "1.12.2",
+  "version": "1.13.0",
   "bin": {
     "dsh-vault": "lib/cli.js"
   },
@@ -20,6 +20,7 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./local-session": "./lib/local-api-session.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -44,6 +45,8 @@
     "!lib/github-connected-qa/**",
     "!lib/docs-demo/**",
     "!lib/**/*.map",
+    "!lib/region-*.cjs",
+    "docs/local-api.md",
     "docs/cloud-backup.md",
     "docs/cloud-sync-transports.md",
     "docs/cloud-sync-ui-adoption.md",

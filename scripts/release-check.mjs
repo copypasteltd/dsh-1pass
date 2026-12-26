@@ -73,7 +73,9 @@ export function fatalProblems({ missingReleases, orphanReleases }, { strict = fa
 
 async function getJson(url) {
   const headers = { 'User-Agent': 'dsh-vault-release-check' }
-  if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`
+  if (new URL(url).origin === 'https://api.github.com' && process.env.GH_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GH_TOKEN}`
+  }
   const res = await fetch(url, { headers })
   if (!res.ok) throw new Error(`${res.status} ${url}`)
   return res.json()
@@ -154,7 +156,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const item of fatal) console.log(`  ✗ ${item}`)
 
   if (fatal.length === 0) {
-    console.log(only ? `  ok  ${current}:npm 与 GitHub release 齐全` : '  ok  每个已发布版本都有对应的 GitHub release')
+    if (!only || versions.includes(current)) {
+      console.log(only ? `  ok  ${current}:npm 与 GitHub release 齐全` : '  ok  每个已发布版本都有对应的 GitHub release')
+    }
   } else {
     console.log(`\n${fatal.length} 处不一致。补建 release 后再继续:`)
     console.log('  GitHub 网页端新建 release,或调用 POST /repos/<owner>/<repo>/releases(tag_name 用已存在的 tag)')

@@ -9,6 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { RpcConnection, VaultHostServices } from './host-contracts.ts'
 import type { VaultSectionInjected } from './VaultSection.tsx'
+import type { LocalApiStatus } from './LocalApiPanel.tsx'
 import { VaultWorkbench } from './VaultWorkbench.tsx'
 import type { VaultSectionTypes } from './VaultSection.tsx'
 import type { CloudBackupSettings, CloudBackupView } from '../cloud-backup-types.ts'
@@ -56,6 +57,7 @@ export function apply(ctx: ClientContext): void {
     previewQuickImport: (text, options) => invoke<QuickImportPreview>('previewQuickImport', { text, options }),
     commitQuickImport: (token, lines, confirm) => invoke<QuickImportCommitResult>('commitQuickImport', { token, lines, confirm }),
     discardQuickImport: (token) => invoke<{ discarded: boolean }>('discardQuickImport', { token }),
+    localApi: (action, hours) => invoke<LocalApiStatus>('localApi', { action, ...(hours !== undefined ? { hours } : {}) }),
     config: () => invoke<VaultSectionTypes['config']>('config'),
     setAccessMode: (mode) => invoke<VaultSectionTypes['config']>('setAccessMode', { mode }),
     setToolProfile: (profile: 'basic' | 'standard' | 'full' | 'custom', groups?: string[]) => invoke<{ toolProfile: 'basic' | 'standard' | 'full' | 'custom'; tools: number; toolGroups: string[] }>('setToolProfile', { profile, ...(groups !== undefined ? { groups } : {}) }),

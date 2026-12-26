@@ -84,7 +84,7 @@ function hasRealKeyBody(text, at, markerLength) {
 }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'coverage', 'dist', '.vite', '.vite-temp', 'tmp', '.references', 'release-artifacts'])
-const TEXT_EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.md', '.yml', '.yaml', '.css', '.html', '.sh', '.txt'])
+const TEXT_EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.cmd', '.py', '.json', '.md', '.yml', '.yaml', '.css', '.html', '.sh', '.txt'])
 const MAX_BYTES = 4_000_000
 
 function isTextFile(name) {

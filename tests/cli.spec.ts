@@ -59,6 +59,12 @@ async function invoke(argv: string[], overrides: Partial<CliIo> = {}, home?: str
   return { code, out, err }
 }
 
+test.each(['', ' ', '-1', 'NaN', 'Infinity', '1e-500', '999999999999', '0x0'])('serve rejects invalid hours %j before vault access', async value => {
+  const result = await invoke(['serve', '--hours=' + value], { env: {} })
+  expect(result.code).toBe(2)
+  expect(result.err).toContain('--hours')
+})
+
 test('list prints entries without any secret, with the env name to copy', async () => {
   await withVault(async (_io, _dir, vaultPath) => {
     const r = await invoke(['list', '--path', vaultPath])

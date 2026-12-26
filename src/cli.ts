@@ -16,14 +16,19 @@
  *
  * The core is `runCli(argv, io)`, which tests drive directly without spawning.
  */
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
-import { existsSync, openSync, realpathSync, writeSync } from 'node:fs'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { LocalVaultApi } from './local-api.ts'
+import { parseLocalApiHours } from './local-api-duration.ts'
+import { runLocalClient } from './local-api-client.ts'
+import { resolveDshHome } from './home-paths.ts'
+import { existsSync, openSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { ReadStream } from 'node:tty'
-import { openVault, defaultVaultPath, type VaultEntry, type VaultStore } from './store.ts'
+import { openVault, defaultVaultPath, type VaultEntry, VaultStore } from './store.ts'
 import { envLinesFor, envPairsForEntry, maskSecret, primarySecret, shellQuote, type EnvExportable } from './env-export.ts'
 import { parseTotpSecret, totp } from './totp.ts'
 
@@ -62,6 +67,12 @@ Commands:
                           One value only? "get <entry>" needs no tag.
   export-env <path>       Write those lines to a file (mode 0600)
   verify                  Check the master password (nothing on stdout)
+  serve [--hours N]       Serve on 127.0.0.1:17831 (default 1 hour; 0 = no expiry; fractions allowed)
+  serve --ask-hours       Ask for hours in an interactive terminal before unlocking
+  local health            Check the local HTTP listener (no vault access)
+  local search <query> [--limit 1-20]
+  local get <id> --fields host,username  (or --field password)
+  local totp <id>         Request a code from the local service
 
 Options:
   --vault <name>          Named vault (default: "default")
@@ -127,7 +138,7 @@ interface Parsed {
   flags: Map<string, string | boolean>
 }
 
-const BOOLEAN_FLAGS = new Set(['json', 'mask', 'keys-only', 'all', 'password-stdin', 'help', 'version'])
+const BOOLEAN_FLAGS = new Set(['json', 'ask-hours', 'mask', 'keys-only', 'all', 'password-stdin', 'help', 'version'])
 
 function parseArgs(argv: string[]): Parsed {
   const flags = new Map<string, string | boolean>()
@@ -174,51 +185,29 @@ export function resolveCliVaultPath(parsed: Parsed, env: Record<string, string |
 
 /** Interactive prompt with echo off, read from the terminal rather than stdin. */
 async function promptHidden(prompt: string): Promise<string> {
-  // The terminal echoes what you type unless it is switched to raw mode: the
-  // first version of this opened /dev/tty but left echo on, so the master
-  // password appeared in clear text. Raw mode also means we handle Enter,
-  // backspace and Ctrl-C ourselves (below).
-  let fd: number
+  // Use the console's raw mode on Windows too; ordinary readline would echo the password.
+  const tty = process.stdin.isTTY ? process.stdin : new ReadStream(openSync('/dev/tty', 'r+'))
+  const previousRaw = tty.isRaw
+  tty.setRawMode(true)
+  tty.setEncoding('utf8')
+  process.stderr.write(prompt)
   try {
-    fd = openSync('/dev/tty', 'r+')
-  } catch {
-    // No controlling terminal (piped input): read a plain line from stdin.
-    const rl = createInterface({ input: process.stdin, output: process.stderr })
-    const answer = await new Promise<string>(res => rl.question(prompt, res))
-    rl.close()
-    return answer
-  }
-
-  const input = new ReadStream(fd)
-  input.setRawMode(true)
-  input.setEncoding('utf8')
-  writeSync(fd, prompt)
-  try {
-    return await new Promise<string>((resolve, reject) => {
-      let value = ''
-      const finish = (result: string): void => {
-        writeSync(fd, '\n')
-        resolve(result)
+    let value = ''
+    for await (const chunk of tty.iterator({ destroyOnReturn: false })) {
+      for (const ch of String(chunk)) {
+        if (ch === '\r' || ch === '\n') return value
+        if (ch === '\u0003' || ch === '\u0004') throw new Error('aborted')
+        if (ch === '\u007f' || ch === '\b') { value = value.slice(0, -1); continue }
+        if (ch === '\u0015') { value = ''; continue }
+        if (ch >= ' ') value += ch
       }
-      input.on('data', (chunk: string | Buffer) => {
-        for (const ch of String(chunk)) {
-          if (ch === '\n' || ch === '\r') { finish(value); return }
-          if (ch === '\u0003') { // Ctrl-C
-            writeSync(fd, '\n')
-            reject(new Error('aborted'))
-            return
-          }
-          if (ch === '\u007f' || ch === '\b') { value = value.slice(0, -1); continue }
-          if (ch === '\u0015') { value = ''; continue } // Ctrl-U clears the line
-          if (ch < ' ') continue // ignore other control characters
-          value += ch
-        }
-      })
-      input.on('error', err => reject(err instanceof Error ? err : new Error(String(err))))
-    })
+    }
+    throw new Error('aborted')
   } finally {
-    input.setRawMode(false)
-    input.destroy() // owns the fd
+    tty.setRawMode(previousRaw)
+    if (tty === process.stdin) tty.pause()
+    else tty.destroy()
+    process.stderr.write('\n')
   }
 }
 
@@ -350,10 +339,82 @@ function publicFields(entry: VaultEntry): Record<string, unknown> {
   return out
 }
 
-const COMMANDS = new Set(['list', 'get', 'show', 'totp', 'env', 'export-env', 'verify'])
+/** Foreground mode never opens an HTTP listener until the owner unlocks an existing file. */
+async function serveLocal(parsed: Parsed, io: CliIo): Promise<number> {
+  let raw = stringFlag(parsed, 'hours') ?? '1'
+  if (parsed.flags.has('ask-hours')) {
+    if (!process.stdin.isTTY || parsed.flags.has('hours') || parsed.flags.has('password-stdin')) {
+      io.err('Use --ask-hours in a terminal without --hours or --password-stdin.\n')
+      return 2
+    }
+    const rl = createInterface({ input: process.stdin, output: process.stderr })
+    try {
+      const answer = await new Promise<string>(resolve => {
+        rl.once('close', () => resolve(''))
+        rl.question('Duration in hours (0 = no time limit, Enter = 1): ', value => resolve(value || '1'))
+      })
+      raw = answer
+    } finally { rl.close() }
+  }
+  const hours = parseLocalApiHours(raw)
+  if (hours === undefined) {
+    io.err('Invalid --hours: use a positive duration in hours or 0 for no expiry.\n')
+    return 2
+  }
+  const name = stringFlag(parsed, 'vault')
+  if (parsed.positional.length || (name !== undefined && (!/^[a-zA-Z0-9._-]+$/.test(name) || parsed.flags.has('path')))) {
+    io.err('Usage: dsh-vault serve [--hours N] [--vault name | --path file] [--password-stdin]\n')
+    return 2
+  }
+  const home = resolveDshHome(undefined, io.env)
+  const path = resolveCliVaultPath(parsed, { ...io.env, DSH_HOME: home })
+  if (!existsSync(path)) { io.err('VAULT_NOT_FOUND\n'); return 1 }
+  const api = new LocalVaultApi(home)
+  let store: VaultStore | undefined
+  let closing = false
+  let finish: () => void = () => {}
+  const stopped = new Promise<void>(resolve => { finish = resolve })
+  const stop = () => { closing = true; api.revoke(); finish() }
+  let timer: ReturnType<typeof setInterval> | undefined
+  try {
+    const password = await resolvePassword(parsed, io)
+    store = await VaultStore.openLocalSnapshot(path, password)
+    const disk = store.syncDiskHash()
+    let stale = false
+    const unchanged = async () => {
+      if (stale) return false
+      try {
+        const hash = createHash('sha256').update(await readFile(path)).digest('hex')
+        if (disk !== hash) stale = true
+      } catch { stale = true }
+      return !stale
+    }
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+    const state = await api.start(store, () => !closing, unchanged, hours)
+    io.out(JSON.stringify(state) + '\n')
+    timer = setInterval(() => { if (stale || !api.status().running) stop() }, 1000)
+    await stopped
+    if (stale) { io.err('VAULT_CHANGED\n'); return 1 }
+    return 0
+  } catch (err) {
+    const message = err instanceof Error ? err.message : ''
+    io.err((/^LOCAL_API_[A-Z_]+$/.test(message) ? message : 'LOCAL_API_OPEN_FAILED') + '\n')
+    return 1
+  } finally {
+    clearInterval(timer)
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
+    await api.stop()
+    await store?.lock()
+  }
+}
+
+const COMMANDS = new Set(['list', 'get', 'show', 'totp', 'env', 'export-env', 'verify', 'serve'])
 
 /** Run one CLI invocation; returns the process exit code. */
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  if (argv[0] === 'local') return runLocalClient(argv.slice(1), io)
   const parsed = parseArgs(argv)
   if (parsed.flags.get('version') === true) { io.out(`${packageVersion()}\n`); return 0 }
   if (parsed.flags.get('help') === true || parsed.command === 'help') { io.out(USAGE); return 0 }
@@ -373,6 +434,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     env: ['prefix', 'kind', 'keys-only', 'mask', 'explain', 'file'],
     'export-env': ['prefix', 'kind', 'keys-only'],
     verify: [],
+    serve: ['hours', 'ask-hours'],
   }
   const common = ['json', 'vault', 'path', 'password-stdin', 'help', 'version']
   const allowed = new Set([...common, ...(perCommand[parsed.command] ?? [])])
@@ -385,13 +447,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   // `get my-entry --field` (no value) set the flag to `true`, which stringFlag
   // reads as "not given" — so the command quietly printed the primary secret
   // instead of the field the user asked for.
-  const needsValue = ['field', 'fields', 'kind', 'tag', 'prefix', 'file', 'vault', 'path']
+  const needsValue = ['field', 'fields', 'kind', 'tag', 'prefix', 'file', 'vault', 'path', 'hours']
   const valueless = needsValue.filter(name => parsed.flags.get(name) === true)
   if (valueless.length > 0) {
     io.err(`dsh-vault: ${valueless.map(f => `--${f}`).join(', ')} needs a value\n`)
     return 2
   }
 
+  if (parsed.command === 'serve') return serveLocal(parsed, io)
   const json = parsed.flags.get('json') === true
   const mask = parsed.flags.get('mask') === true
   const keysOnly = parsed.flags.get('keys-only') === true

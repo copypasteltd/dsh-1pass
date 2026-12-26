@@ -314,6 +314,17 @@ export class VaultStore {
    * flush never interleave partial files. */
   private auditWriteChain: Promise<unknown> = Promise.resolve()
 
+  private localSnapshot = false
+
+  /** CLI-only independent reader. Never creates a file or rewrites the GUI audit sidecar. */
+  static async openLocalSnapshot(path: string, password: string): Promise<VaultStore> {
+    if (!password) throw new Error('LOCAL_API_LOCKED')
+    const store = new VaultStore(path, password)
+    store.localSnapshot = true
+    await store.load()
+    return store
+  }
+
   constructor(path: string, masterPassword: string) {
     this.path = path
     this.masterPassword = masterPassword
@@ -323,6 +334,21 @@ export class VaultStore {
   setAutoLock(timeoutMs: number | undefined): void {
     this.lockTimeoutMs = timeoutMs
     this.lastActivity = Date.now()
+  }
+
+  /** A session can use just this opening, never an unlock or re-key that follows it. */
+  localReadGuard(): () => boolean {
+    const generation = this.syncGeneration
+    if (this.locked || this.expired || !this.key || !this.kdf || this.keyChangesInProgress || this.syncCommitInProgress) {
+      throw new Error('LOCAL_API_LOCKED')
+    }
+    return () => this.syncGeneration === generation && !this.locked && !this.expired && this.key !== undefined
+      && !this.loadInProgress && !this.syncCommitInProgress && this.keyChangesInProgress === 0
+  }
+
+  /** Update a persisted timeout without resetting the idle clock on every lookup. */
+  applyAutoLock(timeoutMs: number | undefined): void {
+    this.lockTimeoutMs = timeoutMs
   }
 
   /** Whether the vault is currently locked. */
@@ -379,24 +405,30 @@ export class VaultStore {
   async load(): Promise<void> {
     this.assertNoSyncCommit()
     this.loadInProgress = true
+    this.syncGeneration++
     this.keyChangesInProgress++
     this.knownDiskHash = undefined
     try {
       // Complete already-admitted local writes before loading an exact disk
       // revision. New ordinary mutations are excluded until publication.
       await this.persistChain
-      // Ensure the vault directory exists before any lock-file or document
-      // write, so first use never fails with ENOENT on a fresh install.
-      await mkdir(dirname(this.path), { recursive: true, mode: 0o700 })
-      // Best-effort cleanup of a stale writer lock from a crashed process. The
-      // lock is an exclusive-create sibling; an orphaned one only costs the next
-      // writer its retry timeout, so removing it at open time is safe (no live
-      // writer can exist while we are still booting this store).
-      await rm(`${this.path}.lock`, { force: true }).catch(() => {})
-      // Tighten a pre-existing directory (mkdir leaves existing dirs untouched)
-      // so the vault tree stays owner-only even when a parent created it wider.
-      await chmod(dirname(this.path), 0o700).catch(() => {})
+      // A foreground HTTP reader must not mutate an existing vault directory,
+      // remove another process's writer lock or create an empty vault on a typo.
+      if (!this.localSnapshot) {
+        // Ensure the vault directory exists before any lock-file or document
+        // write, so first use never fails with ENOENT on a fresh install.
+        await mkdir(dirname(this.path), { recursive: true, mode: 0o700 })
+        // Best-effort cleanup of a stale writer lock from a crashed process. The
+        // lock is an exclusive-create sibling; an orphaned one only costs the next
+        // writer its retry timeout, so removing it at open time is safe (no live
+        // writer can exist while we are still booting this store).
+        await rm(`${this.path}.lock`, { force: true }).catch(() => {})
+        // Tighten a pre-existing directory (mkdir leaves existing dirs untouched)
+        // so the vault tree stays owner-only even when a parent created it wider.
+        await chmod(dirname(this.path), 0o700).catch(() => {})
+      }
       const { file, created, diskHash } = await this.readDocument()
+      if (created && this.localSnapshot) throw new Error('LOCAL_API_VAULT_MISSING')
       this.kdf = file.kdf
       this.key = await deriveKey(this.masterPassword, file.kdf)
       if (created) {
@@ -432,7 +464,7 @@ export class VaultStore {
       }
       // Restore the persisted audit trail (encrypted sidecar, same key). A
       // missing or unreadable log simply starts fresh.
-      const persistedAudit = await this.readAuditLog()
+      const persistedAudit = this.localSnapshot ? [] : await this.readAuditLog()
       if (persistedAudit.length > 0) {
         this.history.push(...persistedAudit)
         if (this.history.length > VaultStore.AUDIT_CAP) {
@@ -595,6 +627,7 @@ export class VaultStore {
   }
 
   private assertNoSyncCommit(): void {
+    if (this.localSnapshot && this.knownDiskHash) throw new Error('LOCAL_API_READ_ONLY')
     if (this.syncCommitInProgress || this.loadInProgress) throw new Error('SYNC_BUSY')
   }
 
@@ -768,7 +801,7 @@ export class VaultStore {
       at: Date.now(),
     })
     if (this.history.length > VaultStore.AUDIT_CAP) this.history.shift()
-    this.scheduleAuditFlush()
+    if (!this.localSnapshot) this.scheduleAuditFlush()
   }
 
   private scheduleAuditFlush(): void {
@@ -785,6 +818,7 @@ export class VaultStore {
    * debounced flush and a persist-triggered flush cannot interleave. Each
    * flush writes the newest full trail, so a queued older flush is harmless. */
   flushAuditLog(): Promise<void> {
+    if (this.localSnapshot) return Promise.resolve()
     const run = async (): Promise<void> => {
       const key = this.key
       if (key === undefined || this.locked || this.history.length === 0) return
@@ -1343,6 +1377,7 @@ export class VaultStore {
    */
   async rekey(): Promise<{ n: number }> {
     this.assertNoSyncCommit()
+    this.syncGeneration++
     this.keyChangesInProgress++
     try {
       if (this.key === undefined) {
@@ -1412,6 +1447,7 @@ export class VaultStore {
   }
 
   private enqueuePersist(): Promise<void> {
+    if (this.localSnapshot) throw new Error('LOCAL_API_READ_ONLY')
     const run = async (): Promise<void> => {
       const kdf = this.kdf ?? newKdfParams()
       this.kdf = kdf

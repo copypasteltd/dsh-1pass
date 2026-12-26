@@ -1,6 +1,6 @@
 ---
 name: "1pass"
-description: "通过 /1pass 按名称、主机或 ID 获取本机 dsh-vault 保存的账号、密码、SSH、API Key 和 TOTP 信息，并用于用户指定的登录、连接或接口调用。Look up and use local credentials with the available DSH tools."
+description: "通过 /1pass 按名称、主机或 ID 查询本机 dsh-vault，使用 DSH 工具或 127.0.0.1 本机 HTTP API 获取登录、SSH、API Key 和 TOTP 字段。Use local vault tools or the loopback HTTP client for credential lookup and use."
 ---
 
 # /1pass — 本地密码库取用
@@ -16,7 +16,31 @@ description: "通过 /1pass 按名称、主机或 ID 获取本机 dsh-vault 保�
 - `/1pass 用 demo-api 调用指定接口`：获取 API 字段并交给请求工具。
 - `/1pass demo-account 验证码`：生成该条目的当前 TOTP 验证码。
 
-## 查找与读取
+## 本机 HTTP API（跨 Agent 通用）
+
+当用户指定本机 API，或当前核心没有原生 `vault_*` 工具时，优先使用正在运行的 `http://127.0.0.1:17831`。它不需要任何调度插件。先检查 `GET /health` 是否返回 `{"ok":true,"service":"dsh-1pass","version":1}`。健康检查只证明监听存在。
+
+在同一系统账户下，使用服务对应的 `DSH_HOME` 数据根目录。使用本机客户端会自动读取本机会话，常用命令如下（未安装全局命令时，用解包目录的 `node lib/cli.js` 代替 `dsh-vault`）：
+
+~~~sh
+dsh-vault local health
+dsh-vault local search "demo-server" --limit 5
+dsh-vault local get "<id>" --fields host,username,port
+dsh-vault local get "<id>" --field password
+dsh-vault local totp "<id>"
+~~~
+
+也可直接 HTTP POST（Content-Type: application/json，Authorization: Bearer <会话令牌>）。Node 客户端可调用 `dsh-vault/local-session` 导出的 `readSession(home)` 取得当前会话。
+
+| 操作 | 路径与请求体 | 返回 |
+|---|---|---|
+| 查找 | `POST /v1/search` `{"query":"demo-server","limit":5}` | `results`、`total` |
+| 读取指定字段 | `POST /v1/get` `{"id":"<id>","fields":["host","username","port"]}` | `entry` |
+| 当前验证码 | `POST /v1/totp` `{"id":"<id>"}` | `code`、`secondsRemaining` |
+
+用返回的 ID 选定记录，重名时消歧。HTTP 只读取普通条目且 `get` 必传字段；下文的整条读取和自定义字段是原生工具或文件 CLI 功能。未启动时在密码管理 → 设置 → 本机 HTTP API 的“开放时长（小时）”中填入用户选择的小时数，再点“开启”。也可独立运行 `dsh-vault serve --hours 2.5`。默认 1 小时，可填小数；填 0 或 `dsh-vault serve --hours 0` 表示永久（`expiresAt: 0`，本次进程无定时到期）。手动停止或退出进程会结束服务。GUI 服务锁库、切库或停止即失效；独立服务以本进程为准，源文件变化需重启。`SESSION_UNAVAILABLE` 检查系统账户、数据根目录和到期时间；`NOT_FOUND` 不代表库为空。
+
+## 查找与读取（DSH 原生工具）
 
 1. 用 `vault_search` 查找名称、主机、用户名或标签：
 

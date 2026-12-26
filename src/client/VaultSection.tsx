@@ -12,6 +12,7 @@ import type { QuickImportApi } from '../quick-import-types.ts'
 import { CloudSyncPanel } from './CloudSyncPanel.tsx'
 import type { CloudAccessReason } from './vault-access.ts'
 import { CloudBackupPanel } from './CloudBackupPanel.tsx'
+import { LocalApiPanel, type LocalApiCall } from './LocalApiPanel.tsx'
 import { siteGlyph } from './site-icons.ts'
 import { judgePasswordRisk } from './password-risk.ts'
 import { credentialPatch, droppedDraftSecrets, emptyCredentialForm, entryToForm, existingExtraFields, localDateTimeValue, restrictForm, safeTemplateFields, templateHints, templateKind, validateCredentialForm, type EditorErrors } from './editor-form.ts'
@@ -98,6 +99,7 @@ export interface VaultSectionInjected {
   commitQuickImport?: QuickImportApi['commitQuickImport']
   discardQuickImport?: QuickImportApi['discardQuickImport']
   t: VaultTranslate
+  localApi?: LocalApiCall
   setupStatus?: () => Promise<{ configured: boolean; exists: boolean }>
   openWithPassword?: (password: string) => Promise<{ locked: boolean; entries: number }>
   config: () => Promise<{ accessMode: 'readonly' | 'ask' | 'auto'; autoCapture: boolean; autoLockSeconds: number; toolProfile: 'basic' | 'standard' | 'full' | 'custom'; toolGroups: string[] }>
@@ -3348,6 +3350,9 @@ export function VaultSection(props: VaultSectionProps): ReactNode {
             <button type="button" className={css.dupMerge} onClick={() => void runVaultCreate()} disabled={busy || locked} title={t('vaultNewHint')}>＋ {t('vaultNew')}</button>
           </div>
         </div>
+      )}
+      {activeTab === 'permissions' && props.localApi && (
+        <LocalApiPanel key={editorScope} t={t} localApi={props.localApi} locked={locked} busy={busy} />
       )}
       {policy !== null && (
         <div className={css.reportBox}>

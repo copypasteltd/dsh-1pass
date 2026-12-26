@@ -1,0 +1,20 @@
+1pass | Windows 本机服务 / Local HTTP API
+
+1. 完整解压，先安装 Node.js 20 或更高版本并加入 PATH。
+2. 确认 DSH_HOME 指向包含 vault 子目录的数据根目录。未设置时使用用户主目录下的 .dsh。
+3. 双击 Start-1pass.cmd，填写开放小时数（回车默认 1，可用 0.5 等小数，填 0 不限时），再输入现有默认库的主密码。保持窗口打开。
+4. 在同目录另开终端。以下命令不需要再次输入主密码：
+
+   .\1pass-local.cmd health
+   .\1pass-local.cmd search demo-server
+   .\1pass-local.cmd get "<id>" --fields host,username,port
+   .\1pass-local.cmd totp "<id>"
+
+命名库请使用 node package/lib/cli.js serve --vault work --hours 8，客户端与服务端使用同一 DSH_HOME。
+仅开放给同一系统账户。0 表示本次进程无定时到期。Ctrl+C 结束；锁定 GUI 不会关闭独立服务。
+源库变化后重启。本服务不支持写入或读取高敏条目。完整说明见 package/docs/local-api.md。
+
+Extract the entire folder. Install Node.js 20+ on PATH. Set DSH_HOME to the vault parent directory
+(default ~/.dsh) for both terminals. Run Start-1pass.cmd, choose hours (Enter = 1, 0 = unlimited) and unlock the default vault.
+Use the examples above in a second terminal. The grant lasts for the chosen duration or until the process stops.
+Stop with Ctrl+C. A GUI lock does not stop this independent snapshot. Restart after source changes.

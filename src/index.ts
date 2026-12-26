@@ -24,6 +24,8 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { stat, readFile, writeFile, mkdir, readdir, unlink, rename as renameFile } from 'node:fs/promises'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
+import { LocalVaultApi } from './local-api.ts'
+import { resolveDshHome } from './home-paths.ts'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createCloudBackupManager, changeCloudBackupVault, onCloudVaultLifecycle, type CloudBackupManager } from './cloud-backup.ts'
@@ -379,7 +381,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     // policy value (set from the Settings UI) wins, otherwise fall back to
     // the configured lockTimeoutSeconds.
     const seconds = policy.autoLockSeconds ?? lockTimeoutSeconds
-    if (seconds > 0) store.setAutoLock(seconds * 1000)
+    if (seconds > 0) store.applyAutoLock(seconds * 1000)
     return store
   }
 
@@ -4340,6 +4342,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (name.length === 0) throw new Error('vault_switch: name must not be empty')
       if (!/^[a-zA-Z0-9._-]+$/.test(name)) throw new Error('vault_switch: name may contain only letters, digits, . _ -')
       currentVaultName = name
+      localApiSwitchEpoch++
       // List known vaults (mirrors vault_list) so the caller sees the roster.
       let names: string[] = []
       try {
@@ -4383,7 +4386,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (await existsFile(target)) throw new Error(`vault_vault_rename: vault "${to}" already exists`)
       await changeCloudBackupVault(source, target, async () => { await renameFile(source, target); try { await changeSyncScope(source,target) } catch(error) { await renameFile(target,source); throw error } })
       // Drop cached stores for both names so the next open reads the new file.
-      sharedVaultStores.delete(`${target}\0${masterPassword}`)
+      await retireRenamedStores(source, target, masterPassword)
       if (currentVaultName === from) currentVaultName = to
       const roster = await listVaultRoster(config)
       return { renamed: true, from, to, vaults: roster, note: `vault "${from}" renamed to "${to}"` }
@@ -4463,6 +4466,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.plugin(VaultGateway, {
     masterPassword,
     onPasswordOpened: (password: string) => { masterPassword = password },
+    lockTimeoutSeconds,
     ...(config.path !== undefined ? { path: config.path } : {}),
     ...(config.name !== undefined ? { name: config.name } : {}),
     accessPolicy: policy,
@@ -4508,6 +4512,9 @@ export class VaultGateway extends TypertRemoteService {
   private readonly onPasswordOpened: ((password: string) => void) | undefined
   private openingChain: Promise<unknown> = Promise.resolve()
   private readonly quickImports: QuickImportSessions
+  private readonly localServer = new LocalVaultApi(resolveDshHome())
+  private readonly localLockSeconds: number
+  private localApiEpoch = 0
   private importEpoch = 0
   private readonly vaultPath: string | undefined
   private readonly vaultName: string | undefined
@@ -4525,6 +4532,7 @@ export class VaultGateway extends TypertRemoteService {
   constructor(ctx: Context, config: Config & { accessPolicy?: AccessPolicy; onPasswordOpened?: (password: string) => void }) {
     super(ctx, 'vault')
     this.cloudSyncSecrets = createSyncSecretPort(ctx)
+    this.localLockSeconds = config.lockTimeoutSeconds ?? 0
     this.masterPassword = config.masterPassword ?? resolveMasterPassword(config, false)
     this.onPasswordOpened = config.onPasswordOpened
     this.vaultPath = config.path
@@ -4563,6 +4571,7 @@ export class VaultGateway extends TypertRemoteService {
     void this.resumeConfiguredSync(root)
     ctx.effect(() => {
       const unobserveLock = onVaultLock(path => {
+        if (path === resolve(this.vaultPath ?? defaultVaultPath(this.activeName))) this.revokeLocalApi()
         if (this.vaultPath !== undefined ? path === root : dirname(path) === directory) { this.importEpoch++; this.quickImports.revoke(); this.cloudSyncManagers.get(path)?.revoke() }
       })
       const unsubscribe = onVaultPersist(path => {
@@ -4576,6 +4585,7 @@ export class VaultGateway extends TypertRemoteService {
         for (const path of paths) {
           if (this.vaultPath !== undefined ? path !== root : dirname(path) !== directory) continue
           if (phase === 'pause') {
+            if (path === resolve(this.vaultPath ?? defaultVaultPath(this.activeName))) this.revokeLocalApi()
             this.cloudPausedPaths.add(path)
             const manager = this.cloudManagers.get(path)
             this.cloudManagers.delete(path)
@@ -4600,15 +4610,19 @@ export class VaultGateway extends TypertRemoteService {
       }
       return async () => {
         this.cloudDisposed = true
+        const localCleanup = this.localServer.stop()
         unsubscribe()
         unobserveLock()
         unobserveLifecycle()
-        await this.quickImports.dispose()
-        await Promise.allSettled([...this.cloudSyncOpenings.values()]);
+        // Invalidate existing upload handles before yielding to any other cleanup. An RPC
+        // that has passed its store guard may already be queued inside manager.run().
+        const backupCleanup = [...this.cloudManagers.values()].map(manager => manager.dispose())
+        this.cloudManagers.clear()
+        for (const manager of this.cloudSyncManagers.values()) manager.revoke()
+        await Promise.all([localCleanup, this.quickImports.dispose(), ...backupCleanup])
+        await Promise.allSettled([...this.cloudSyncOpenings.values()])
         await Promise.all([...this.cloudSyncManagers.values()].map(manager => manager.dispose()))
         this.cloudSyncManagers.clear()
-        await Promise.all([...this.cloudManagers.values()].map(manager => manager.dispose()))
-        this.cloudManagers.clear()
         await this.openingChain
         const password = this.masterPassword
         this.masterPassword = ''
@@ -4695,6 +4709,36 @@ export class VaultGateway extends TypertRemoteService {
     return this.cloudForPath(this.vaultPath ?? defaultVaultPath(this.activeName)).run()
   }
 
+  /** Settings chooses the lifetime of the revocable read session for this vault only. */
+  @Remote('localApi')
+  async localApi(action: string, hours?: number): Promise<{ running: boolean; url: string; expiresAt?: number }> {
+    if (action === 'stop') {
+      this.localApiEpoch++
+      await this.localServer.stop()
+    } else if (action === 'start') {
+      const path = resolve(this.vaultPath ?? defaultVaultPath(this.activeName))
+      const epoch = this.localApiEpoch
+      const switchEpoch = localApiSwitchEpoch
+      const key = `${path}\0${this.masterPassword}`
+      // The listener never receives a password and cannot create, open or unlock a vault.
+      const opening = sharedVaultStores.get(key)
+      if (!this.masterPassword || !opening || this.cloudDisposed) throw new Error('LOCAL_API_LOCKED')
+      const store = await opening
+      const active = () => epoch === this.localApiEpoch && switchEpoch === localApiSwitchEpoch && !this.cloudDisposed && !this.cloudPausedPaths.has(path)
+        && path === resolve(this.vaultPath ?? defaultVaultPath(this.activeName)) && sharedVaultStores.get(key) === opening
+      if (!active()) throw new Error('LOCAL_API_LOCKED')
+      const seconds = this.accessPolicy.autoLockSeconds ?? this.localLockSeconds
+      if (seconds > 0) store.applyAutoLock(seconds * 1000)
+      return this.localServer.start(store, active, undefined, hours)
+    } else if (action !== 'status') throw new Error('LOCAL_API_INVALID_ACTION')
+    return this.localServer.status()
+  }
+
+  private revokeLocalApi(): void {
+    this.localApiEpoch++
+    this.localServer.revoke()
+  }
+
   /** GUI-only bootstrap; the model tool schema never accepts a master password. */
   @Remote('setupStatus')
   async setupStatus(): Promise<{ configured: boolean; exists: boolean }> {
@@ -4716,6 +4760,7 @@ export class VaultGateway extends TypertRemoteService {
         await store.lock()
         throw new Error('vault: plugin is unavailable')
       }
+      if (!store.isLocked && store.expired) await store.lock()
       if (store.isLocked) await store.unlock()
       if (this.cloudDisposed) {
         sharedVaultStores.delete(`${path}\0${password}`)
@@ -4734,7 +4779,11 @@ export class VaultGateway extends TypertRemoteService {
   private async ensureStore(): Promise<VaultStore> {
     if (this.cloudDisposed) throw new Error('vault: plugin is unavailable')
     if (this.masterPassword.length === 0) throw new Error('vault: open the password manager Settings page to create or unlock the vault first')
-    return sharedVaultStore(this.masterPassword, { path: resolve(this.vaultPath ?? defaultVaultPath(this.activeName)) })
+    const store = await sharedVaultStore(this.masterPassword, { path: resolve(this.vaultPath ?? defaultVaultPath(this.activeName)) })
+    const seconds = this.accessPolicy.autoLockSeconds ?? this.localLockSeconds
+    if (seconds > 0) store.applyAutoLock(seconds * 1000)
+    if (!store.isLocked && store.expired) await store.lock()
+    return store
   }
 
   /** Ensure the store and refuse reads/writes while the vault is locked. */
@@ -4776,6 +4825,7 @@ export class VaultGateway extends TypertRemoteService {
     const nextGroups = profile === 'custom'
       ? (Array.isArray(groups) ? groups : []).filter(g => allowed.has(g))
       : (await sharedToolProfile(this.policyConfig())).groups
+    this.revokeLocalApi()
     await persistToolProfile(this.policyConfig(), { profile, groups: nextGroups })
     const applied = reapplyToolProfile?.() ?? 0
     return { toolProfile: profile, tools: applied, toolGroups: nextGroups }
@@ -4787,7 +4837,7 @@ export class VaultGateway extends TypertRemoteService {
     if (mode !== 'readonly' && mode !== 'ask' && mode !== 'auto') {
       throw new Error(`vault: invalid accessMode "${String(mode)}" (expected readonly, ask, or auto)`)
     }
-    if (this.accessPolicy.mode !== mode) { this.importEpoch++; this.quickImports.revoke(); for (const manager of this.cloudSyncManagers.values()) manager.revoke() }
+    if (this.accessPolicy.mode !== mode) { this.revokeLocalApi(); this.importEpoch++; this.quickImports.revoke(); for (const manager of this.cloudSyncManagers.values()) manager.revoke() }
     this.accessPolicy.mode = mode
     await this.persistPolicy()
     return { accessMode: this.accessPolicy.mode, autoCapture: this.accessPolicy.autoCapture, autoLockSeconds: this.accessPolicy.autoLockSeconds ?? 0 }
@@ -5614,12 +5664,14 @@ export class VaultGateway extends TypertRemoteService {
       const result = await mergeBackupIntoVault(this.masterPassword, config, path, overwrite === true, false)
       return { entries: result.entries, safetyBackup: '', note: result.note, added: result.added, skipped: result.skipped, updated: result.updated }
     }
+    this.revokeLocalApi()
     return restoreVaultFromBackup(this.masterPassword, config, path)
   }
 
   /** Lock the vault immediately (wipe the in-memory key); UI "lock" button. */
   @Remote('lock')
   async lock(): Promise<{ locked: boolean }> {
+    this.revokeLocalApi()
     const store = await this.ensureStore()
     if (!store.isLocked) await store.lock()
     return { locked: store.isLocked }
@@ -5688,6 +5740,7 @@ export class VaultGateway extends TypertRemoteService {
     if (isNonVaultFile(clean) || isBackupFile(`${clean}.json`)) {
       throw new Error('vault: that is a metadata/sidecar file, not a vault (choose a real vault from the list)')
     }
+    this.revokeLocalApi()
     this.importEpoch++
     this.quickImports.revoke()
     for (const manager of this.cloudSyncManagers.values()) manager.revoke()
@@ -5759,7 +5812,7 @@ export class VaultGateway extends TypertRemoteService {
     if (!(await existsFile(source))) throw new Error(`vaultRename: vault "${from}" not found`)
     if (await existsFile(target)) throw new Error(`vaultRename: vault "${to}" already exists`)
     await changeCloudBackupVault(source, target, async () => { await renameFile(source, target); try { await changeSyncScope(source,target) } catch(error) { await renameFile(target,source); throw error } })
-    sharedVaultStores.delete(`${target}\0${this.masterPassword}`)
+    await retireRenamedStores(source, target, this.masterPassword)
     if (this.activeName === from) this.activeName = to
     const vaults = await listVaultRoster({ ...(this.vaultPath !== undefined ? { path: this.vaultPath } : {}) }, this.activeName)
     return { renamed: true, from, to, vaults, note: `vault "${from}" renamed to "${to}"` }
@@ -6339,6 +6392,17 @@ function resolveExportPassword(config: Config): string {
  */
 const sharedVaultStores = new Map<string, Promise<VaultStore>>()
 
+/** Retire both names after a rename so neither a reader nor a later reopen sees the old identity. */
+async function retireRenamedStores(source: string, target: string, password: string) {
+  for (const file of [source, target]) {
+    const key = `${file}\0${password}`
+    const old = sharedVaultStores.get(key)
+    if (!old) continue
+    sharedVaultStores.delete(key)
+    try { await (await old).lock() } catch { /* no usable key from a failed open */ }
+  }
+}
+
 /** Runtime access policy shared between the model tools and the Settings UI.
  * The `mode` may be changed from the UI (`setAccessMode`); the value is
  * persisted to `<vault dir>/access.json` and restored on the next launch. */
@@ -6355,6 +6419,7 @@ const sharedAccessPolicies = new Map<string, AccessPolicy>()
 
 /** Current vault-name override (vault_switch); undefined = use config name. */
 let currentVaultName: string | undefined
+let localApiSwitchEpoch = 0
 
 /** Reset the session vault-switch override (tests). */
 export function resetVaultSwitch(): void {

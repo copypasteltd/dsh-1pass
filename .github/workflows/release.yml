@@ -1,58 +1,93 @@
 name: Publish 1pass Release
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing version tag to build and publish
-        required: true
-        default: v1.11.0
   push:
-    branches: [main]
-    paths: [.github/workflows/release.yml]
+    tags: ['v*.*.*']
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: onepass-release
+  group: onepass-release-${{ github.ref }}
   cancel-in-progress: false
+
 jobs:
-  release:
+  verify:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || 'v1.11.0' }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-      - name: Install pinned pnpm
-        run: npm install --global pnpm@10.13.1
-      - name: Verify tag matches package version
-        env:
-          RELEASE_TAG: ${{ inputs.tag || 'v1.11.0' }}
-        run: node --input-type=module -e 'import fs from "node:fs";const p=JSON.parse(fs.readFileSync("package.json","utf8"));if(process.env.RELEASE_TAG!=="v"+p.version)throw new Error("tag/version mismatch")'
-      - name: Install dependencies without package hooks
-        run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check build and test
+          node-version: '24.22.1'
+      - name: Require a stable version tag, main history and matching notes
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          git merge-base --is-ancestor HEAD origin/main
+          test -s "docs/release-$GITHUB_REF_NAME.md"
+      - name: Install locked dependencies
+        run: |
+          npm install --global pnpm@10.13.1
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Typecheck, build and test
         run: |
           pnpm typecheck
           pnpm build
-          pnpm test
+          pnpm exec vitest run --maxWorkers=2 --testTimeout=30000
           pnpm scan:secrets
           pnpm scan:dead
-      - name: Package verified build
+      - name: Package, validate and test the unpacked CLI with synthetic data
         run: |
-          npm pack --ignore-scripts
-          sha256sum dsh-vault-*.tgz > release.sha256.txt
-      - name: Publish release and assets
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          out="release-artifacts/$GITHUB_REF_NAME"
+          mkdir -p "$out"
+          npm pack --ignore-scripts --pack-destination "$out"
+          python3 scripts/package-release.py "$GITHUB_REF_NAME"
+          node tests/e2e/local-api.mjs "$out/check/1pass-local-$version/package"
+          (cd "$out" && sha256sum --strict -c release.sha256.txt)
+          git diff --exit-code
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          if-no-files-found: error
+          retention-days: 5
+          path: |
+            release-artifacts/${{ github.ref_name }}/*.tgz
+            release-artifacts/${{ github.ref_name }}/*.zip
+            release-artifacts/${{ github.ref_name }}/release.sha256.txt
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: verified
+      - name: Create a stable GitHub release without replacing existing releases
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || 'v1.11.0' }}
         run: |
-          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG — 密码管理(1pass) 工作台与加密云备份" --notes-file docs/release-v1.11.0.md
-          fi
-          gh release upload "$RELEASE_TAG" dsh-vault-*.tgz release.sha256.txt --clobber
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          notes="docs/release-$tag.md"
+          title="$(head -n 1 "$notes")"
+          title="${title:2}"
+          [[ "$title" == "$tag "* ]]
+          (cd verified && sha256sum --strict -c release.sha256.txt)
+          gh release create "$tag" --verify-tag --latest --title "$title" --notes-file "$notes" \
+            "verified/dsh-vault-$version.tgz" "verified/1pass-local-$version-windows.zip" verified/release.sha256.txt
+          gh release view "$tag" --json tagName,isDraft,isPrerelease,assets,url

@@ -22,6 +22,7 @@ const REPOSITORY_ROOT = fileURLToPath(new URL('../deepseek-harness', import.meta
 const HAS_SIBLING_REPO = existsSync(REPOSITORY_ROOT)
 
 /** Virtual-id wrapper keeping module CSS away from tsdown's own css pipeline. */
+const BUNDLE_ROOT = dirname(fileURLToPath(import.meta.url))
 const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
 const CSS_VIRTUAL_SUFFIX = '.mjs'
 
@@ -92,13 +93,16 @@ export default {
     resolveId(source: string, importer: string | undefined) {
       if (!source.endsWith('.module.css')) return null
       const abs = importer !== undefined ? resolve(dirname(importer), source) : source
-      return CSS_VIRTUAL_PREFIX + abs + CSS_VIRTUAL_SUFFIX
+      // The virtual id is printed into the output by the bundler. Keep checkout paths private.
+      const id = relative(BUNDLE_ROOT, abs).replaceAll('\\', '/')
+      return CSS_VIRTUAL_PREFIX + id + CSS_VIRTUAL_SUFFIX
     },
     async load(virtualId: string) {
       if (!virtualId.startsWith(CSS_VIRTUAL_PREFIX)) return null
       const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
-      this.addWatchFile(fileId)
-      const source = await readFile(fileId)
+      const physicalPath = resolve(BUNDLE_ROOT, fileId)
+      this.addWatchFile(physicalPath)
+      const source = await readFile(physicalPath)
       const { code, exports: cssExports } = transform({
         filename: fileId,
         code: source,

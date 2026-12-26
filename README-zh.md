@@ -6,7 +6,7 @@
 
 软件包／插件／CLI 名称：**dsh-vault**。设置页名称：**密码管理(1pass)** / **Password Manager (1pass)**。
 仓库：[copypasteltd/dsh-1pass](https://github.com/copypasteltd/dsh-1pass)。
-当前源码版本：**1.12.2**；本文描述当前源码，**不代表 GitHub 已存在 v1.12.2 Release，也不代表 npm 已发布该版本**。
+本分支版本：**[v1.13.0](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.13.0)**。本仓库通过 GitHub Releases 分发，不是 npm 上的同名上游包。
 “1pass” 是本项目工作台与技能名称，不是商业产品 1Password；1Password 是支持的导入／导出格式之一。
 
 > 主密码、批量凭据和云端鉴权令牌不要粘贴进聊天。请在本地 GUI 或已授权的秘密输入通道填写。找到凭据不等于获准连接、部署、导出或修改账号。
@@ -17,6 +17,7 @@
 - [安装与构建](#安装与构建)
 - [首次解锁与语言切换](#首次解锁与语言切换)
 - [/1pass 工作流](#1pass-工作流)
+- [本机 HTTP API](#本机-http-api)
 - [凭据模型](#凭据模型)
 - [GUI 全页面与操作 GIF](#gui-全页面与操作-gif)
 - [加密云端同步](#加密云端同步)
@@ -54,13 +55,15 @@
 
 ### 安装本分支已发布版本
 
-本分支当前公开的预构建版本是 **v1.11.0**。从[本仓库 GitHub Release](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.11.0) 下载安装包，然后把本地文件安装到你实际使用的 profile：
+**v1.13.0** 的 [GitHub 正式版](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.13.0) 提供 [DSH 插件包](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.13.0/dsh-vault-1.13.0.tgz)、[Windows 独立运行包](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.13.0/1pass-local-1.13.0-windows.zip) 和 [SHA-256 校验清单](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.13.0/release.sha256.txt)。校验下载文件后，使用安装包的绝对路径。桌面版示例：
 
 ~~~sh
-dsh plugin --profile web add ./dsh-vault-1.11.0.tgz
+dsh plugin --profile desktop add /absolute/path/to/dsh-vault-1.13.0.tgz
 ~~~
 
-安装包：[dsh-vault-1.11.0.tgz](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.11.0/dsh-vault-1.11.0.tgz)。SHA-256：`248736e0990facf82655580afb350dffd96a02cb30c6685fe4122ef23eace13c`，与 Release 附件 `release.sha256.txt` 一致。该版本包含密码管理工作台与可选的加密云备份，**不包含**下文介绍的后续 1.12.x 云同步与快速导入实现。
+完全退出并重新打开桌面端，再进入「设置 → 密码管理(1pass)」。Web 版请改用 `--profile web`。只用独立版时，先安装 Node.js 20+，完整解压 ZIP，双击 `Start-1pass.cmd`。开启范围见[本机 HTTP API](#本机-http-api)。
+
+从 [v1.11.0](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.11.0) 升级时请保留数据目录并先做本地加密备份。该历史版本不含快速导入、条目加密同步和本机 HTTP API。
 
 `dsh-vault` 这个 npm 包名属于上游发布线，直接按包名安装不会选择本分支。请使用上述本分支固定发行附件，或显式构建本仓库。上游与本分支使用相同包名／插件名，不要同时启用两份。
 
@@ -91,7 +94,7 @@ dsh plugin --profile web add .
 
 ~~~sh
 npm pack
-dsh plugin --profile web add ./dsh-vault-1.12.2.tgz
+dsh plugin --profile web add /absolute/path/to/dsh-vault-1.13.0.tgz
 ~~~
 
 文件名来自当前 manifest；本地打包不等于发布 Release。dsh plugin --profile web add dsh-vault 安装的是**注册表中的版本**，可能与当前源码不同。
@@ -116,7 +119,7 @@ Git 依赖安装会执行 prepare 构建；pnpm 的构建审批策略可能阻�
 4. 宿主重启后需要重新输入，除非你主动配置了环境变量解锁。使用锁库与自动锁定减少闲置暴露。
 5. 在 **DSH 宿主的语言／偏好设置**切换 English 或简体中文，再回到 1pass。插件跟随宿主 locale，**没有独立的每库语言开关**。本文与[中文 GUI 指南](<docs/gui-guide-zh.md>)均提供对应英文版本。
 
-**GUI 已解锁，不等于独立 CLI 已解锁。** CLI 是另一个进程，直接打开库文件，需要自己的主密码输入。它不会读取 GUI 内存，也不会自动从宿主凭据槽取得解锁密钥。
+**GUI 已解锁，不等于独立 CLI 已解锁。** CLI 直接打开库文件时需要自己的主密码输入，不会读取 GUI 内存或自动从宿主凭据槽取得解锁密钥。`local` 命令可使用手动开启的[本机 HTTP API](#本机-http-api) 会话。
 
 ## /1pass 工作流
 
@@ -131,7 +134,7 @@ Git 依赖安装会执行 prepare 构建；pnpm 的构建审批策略可能阻�
 /1pass use demo-api for authorized task
 ~~~
 
-执行顺序刻意保持如下：
+建议按以下顺序安全操作（技能本身不强制执行这些步骤）：
 
 1. **先摘要：** 搜索 demo-server，只展示标题、类型与必要的非秘密身份／主机摘要，不读取密码。
 2. **再消歧：** 多条匹配时，让用户选择 ID／标题与真实目标；不跨库猜测，不把近似名称当成同一服务器。
@@ -148,6 +151,26 @@ Git 依赖安装会执行 prepare 构建；pnpm 的构建审批策略可能阻�
 
 对于已安装 CLI，dsh-vault get demo-server --field host 只读取该字段。秘密字段应由已授权消费进程内部取得。--mask 只是部分预览，可能保留前缀、自定义／元数据也可能不遮罩，不能当作无秘密的存在性检查。安全的选定 ID 读取被拒绝或不可用时应停止，不改用 vault_fill 或大范围导出。
 技能提供操作指导，不新增授权边界、网络能力，也不能绕过锁库或只读策略。
+
+## 本机 HTTP API
+
+默认关闭，固定地址为 `http://127.0.0.1:17831`。解锁目标库后，进入 **设置 → 密码管理(1pass) → 设置 → 本机 HTTP API**，填写「开放时长（小时）」，点击「开启」。默认 `1` 小时，不是上限。填 `0.5` 开放 30 分钟，填 `2` 开放两小时，填 `0` 则不限时。
+
+同一操作系统账户下的程序可在本次会话中读取普通条目。即使填 `0`，点击**立即停止**、锁库、切库或退出宿主进程仍会撤销授权，重启后不会自动恢复。
+
+客户端的 `DSH_HOME` 应指向服务所在的 DSH 数据根目录（不是 `vault` 子目录）。`local` 命令使用当前会话，不需要再次输入主密码。先检查服务状态，再用搜索结果中的 ID 替换 `<id>`：
+
+~~~text
+curl --noproxy "*" http://127.0.0.1:17831/health
+dsh-vault local health
+dsh-vault local search demo-server
+dsh-vault local get <id> --fields host,username
+dsh-vault local totp <id>
+~~~
+
+`/health` 仅检查服务是否在线，不验证读取权限。没有全局命令时，在解包目录用 `node lib/cli.js local ...`。仅在需要时获取验证码，不要打印或保存会话令牌，也不要把主密码或验证码写入日志或脚本。
+
+**独立启动（与 GUI 二选一）：** `dsh-vault serve [--hours N] [--vault name] [--password-stdin]` 解锁一次，在前台提供只读快照。省略 `--hours` 默认开放 1 小时；`dsh-vault serve --hours 0` 不限时。Windows 启动器会询问开放小时数。**独立服务不继承 GUI 解锁状态，也不会随 GUI 锁库或切库而停止**。按 `Ctrl+C` 可停止服务。源文件变化或消失后会拒绝读取，需使用有效的源文件重启服务。详见[本机 API 文档](<docs/local-api.md>)。
 
 ## 凭据模型
 
@@ -335,7 +358,7 @@ dsh-vault verify
 
 ### 独立 CLI 的主密码来源
 
-CLI 顺序为 **--password-stdin → DSH_VAULT_MASTER_PASSWORD → DSH_VAULT_PASSWORD → 交互式隐藏输入**。没有 TTY 且没有显式来源时失败；不读插件配置、不复用 GUI 运行时密钥、不自动访问 OS 钥匙串托管。
+CLI 直接打开库文件时，主密码来源顺序为 **--password-stdin → DSH_VAULT_MASTER_PASSWORD → DSH_VAULT_PASSWORD → 交互式隐藏输入**。没有 TTY 且没有显式来源时失败；不读插件配置、不复用 GUI 运行时密钥、不自动访问 OS 钥匙串托管。
 通过已授权的秘密提供器／输入路径交付，不要把真实主密码写成 shell 历史、截图、聊天或已提交脚本里的字面量。环境值会被子进程继承，也可能被同用户工具查看；stdin 也不代表进程隔离。
 --vault 选择命名库，--path 选择指定库文件；DSH_HOME 决定默认主目录，下接 vault/default.json。选择文件不是读取其他用户库的授权。
 

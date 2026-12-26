@@ -2,7 +2,7 @@
 
 [English](<gui-guide.md>) | [简体中文](<gui-guide-zh.md>) · [Project README](<../README.md>)
 
-This guide describes the **current 1.12.2 source workbench**, not an assertion that this version has a GitHub Release, registry publication, or successful live-cloud test.
+This guide describes the **current 1.13.0 source workbench**, not an assertion that this version has a GitHub Release, registry publication, or successful live-cloud test.
 Open **DSH Settings → Password Manager (1pass)**. The Chinese section is **设置 → 密码管理(1pass)**.
 The package/plugin is called **dsh-vault**; “1pass” is this project's workbench and skill name, not the commercial 1Password product.
 
@@ -59,7 +59,7 @@ Take special care with screen sharing, clipboard history and browser extensions:
 - **Lock vault** prevents further entry reads/writes until reopened. Choose an idle auto-lock interval in Settings.
 - A host restart loses runtime-only GUI unlock material. Re-enter the password, or use a deliberately configured environment-based deployment.
 - Changing the browser's language/theme does not decrypt or migrate the vault.
-- A separately launched CLI does not acquire the GUI's in-memory key. It needs its own authorized password input.
+- Direct file access from the CLI requires its own master password, not the GUI's in-memory key. The `local` commands can use a manually enabled [local HTTP API](#local-http-api) session.
 - Never paste a master password into chat or a bug report, and never put it in a repository configuration row.
 
 **Expected result:** the workbench loads entry summaries and reports the real active vault. An unlock failure should remain a failure, not be rewritten as success by an assistant.
@@ -374,6 +374,26 @@ See the [legacy backup guide](<cloud-backup.md>) for old-format recovery; do not
 4. Delete requires explicit intent; the default vault is protected. A deleted/recreated name does not automatically inherit old upload authorization.
 5. Back up before destructive vault operations. Per-entry Trash cannot restore a permanently deleted vault file by itself.
 
+### Local HTTP API
+
+The API is off by default and listens only at `http://127.0.0.1:17831`. Unlock the intended vault and open **Settings → Password Manager (1pass) → Settings → Local HTTP API**. Set **Duration (hours)** and select **Start**. The default is `1` hour, not a maximum. Use `0.5` for 30 minutes, `2` for two hours, or `0` for no time limit.
+
+Programs running under your OS account can read standard entries during this session. Even with `0`, **Stop now**, locking or switching vaults, or exiting the host process revokes access. Restarting does not resume the session.
+
+Point the client’s `DSH_HOME` at the service’s DSH data root (not its `vault` subdirectory). The `local` commands use the active session without asking for the master password again. Check the service, then replace `<id>` with the ID from the search results:
+
+~~~text
+curl --noproxy "*" http://127.0.0.1:17831/health
+dsh-vault local health
+dsh-vault local search demo-server
+dsh-vault local get <id> --fields host,username
+dsh-vault local totp <id>
+~~~
+
+`/health` checks availability only, not authorization. If the global command is unavailable, run `node lib/cli.js local ...` from the unpacked package directory. Request a code only when needed. Never print or save the session token. Keep master passwords and one-time codes out of logs and scripts.
+
+**Standalone alternative to the GUI:** `dsh-vault serve [--hours N] [--vault name] [--password-stdin]` unlocks once and serves a read-only snapshot in the foreground. Omit `--hours` for one hour or run `dsh-vault serve --hours 0` for no time limit. The Windows launcher prompts for hours. **This process does not inherit the GUI’s unlock state or stop when you lock or switch vaults in the GUI.** Press `Ctrl+C` to stop. If the source changes or disappears, reads fail until you restart with a valid source. See the [local API guide](<local-api.md>).
+
 ### Access and capture
 
 | Setting | Meaning |
@@ -487,7 +507,7 @@ Use **summary → disambiguate → chosen-id minimal fields just in time → aut
 Never substitute target matching/full-entry reads to bypass a denied or unavailable safe read. Never claim “SSH connected” from a successful vault search.
 
 For an installed CLI, dsh-vault get demo-server --field host reads one metadata field. A consumer should obtain a secret internally and avoid logging stdout or putting it in URLs/process arguments.
-CLI master-password sources are --password-stdin, DSH_VAULT_MASTER_PASSWORD, DSH_VAULT_PASSWORD, then an interactive prompt. It does not automatically share a GUI key.
+For direct CLI file access, master-password sources are --password-stdin, DSH_VAULT_MASTER_PASSWORD, DSH_VAULT_PASSWORD, then an interactive prompt. It does not automatically share a GUI key.
 --mask retains prefixes for some fields and can leave custom/metadata values readable; --all prints the full entry even if --mask is also supplied. Prefer explicit --field or env --keys-only, not masking as a universal secrecy barrier.
 Detailed [CLI and env instructions](<../README.md#command-line>) explain invocation, quoting and input requirements.
 

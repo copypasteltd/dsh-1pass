@@ -6,7 +6,7 @@
 
 Package/plugin/CLI name: **dsh-vault**. Settings name: **Password Manager (1pass)** / **密码管理(1pass)**.
 Repository: [copypasteltd/dsh-1pass](https://github.com/copypasteltd/dsh-1pass).
-Current source version: **1.12.2**; this describes the source tree, **not a claim that a v1.12.2 GitHub Release or npm publication exists**.
+Fork version: **[v1.13.0](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.13.0)**. This fork distributes builds through GitHub Releases, not the upstream npm package.
 “1pass” is this project's workbench/skill name, not the commercial 1Password product; 1Password is a supported import/export format.
 
 > Keep master passwords, batch credentials and cloud transport tokens out of chat. Enter them in the local GUI or an authorized secret-input channel. Finding a credential is not permission to connect, deploy, export, or change an account.
@@ -17,6 +17,7 @@ Current source version: **1.12.2**; this describes the source tree, **not a clai
 - [Install and build](#install-and-build)
 - [First unlock and language](#first-unlock-and-language)
 - [/1pass workflow](#1pass-workflow)
+- [Local HTTP API](#local-http-api)
 - [Credential model](#credential-model)
 - [GUI pages and operation GIFs](#gui-pages-and-operation-gifs)
 - [Encrypted cloud sync](#encrypted-cloud-sync)
@@ -54,13 +55,15 @@ Current source version: **1.12.2**; this describes the source tree, **not a clai
 
 ### Install the published fork release
 
-The published fork build is **v1.11.0**. Download the prebuilt package from [this repository's GitHub Release](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.11.0), then install the downloaded file into your actual profile:
+The **v1.13.0** [GitHub Release](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.13.0) includes the [DSH plugin](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.13.0/dsh-vault-1.13.0.tgz), a [Windows standalone ZIP](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.13.0/1pass-local-1.13.0-windows.zip) and [SHA-256 checksums](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.13.0/release.sha256.txt). Verify the download and use an absolute path. For Desktop:
 
 ~~~sh
-dsh plugin --profile web add ./dsh-vault-1.11.0.tgz
+dsh plugin --profile desktop add /absolute/path/to/dsh-vault-1.13.0.tgz
 ~~~
 
-Package: [dsh-vault-1.11.0.tgz](https://github.com/copypasteltd/dsh-1pass/releases/download/v1.11.0/dsh-vault-1.11.0.tgz). SHA-256: `248736e0990facf82655580afb350dffd96a02cb30c6685fe4122ef23eace13c` (also recorded in the Release's `release.sha256.txt`). This release includes the password-management workbench and opt-in encrypted cloud backups; it does **not** include the later 1.12.x cloud-sync and quick-import implementation described below.
+Restart Desktop, then open Settings → Password Manager (1pass). For a web host, use `--profile web` instead. To use the ZIP without a host, install Node.js 20+, extract the entire folder and run `Start-1pass.cmd`. See [Local HTTP API](#local-http-api) for the access scope.
+
+Upgrading from [v1.11.0](https://github.com/copypasteltd/dsh-1pass/releases/tag/v1.11.0)? That package predates quick import, encrypted entry sync and the local HTTP API. Keep your data directory and make a local encrypted backup before upgrading.
 
 The npm name `dsh-vault` belongs to the upstream release line. A bare registry install does not select this fork; use the exact fork release asset above or build this repository explicitly. Do not install the upstream and this fork together: both register the same package/plugin name.
 
@@ -92,7 +95,7 @@ A release package can also be installed by its real tarball path:
 
 ~~~sh
 npm pack
-dsh plugin --profile web add ./dsh-vault-1.12.2.tgz
+dsh plugin --profile web add /absolute/path/to/dsh-vault-1.13.0.tgz
 ~~~
 
 This filename follows the current manifest; packing/building locally does not publish a release. A registry install such as dsh plugin --profile web add dsh-vault installs the **registry's version**, which may differ from this source tree.
@@ -117,7 +120,7 @@ The registry/global route is convenient, but check dsh-vault --version before re
 4. After a host restart, re-enter it unless you deliberately configured an environment-based unlock path. Use Lock and auto-lock for idle protection.
 5. Change **DSH's interface language** to English or 简体中文 in the host's language/preferences settings, then return to 1pass. The plugin follows the host locale; there is no independent per-vault language selector. This README and its [GUI guide](<docs/gui-guide.md>) have matching Chinese counterparts.
 
-**GUI unlocked does not imply standalone CLI unlocked.** A separate CLI process opens the file itself and needs its own master-password input. It does not read the GUI's memory or automatically inherit a host credential slot.
+**GUI unlocked does not imply standalone CLI unlocked.** Direct CLI file access requires its own master password and does not read the GUI's memory or automatically inherit a host credential slot. The `local` commands can use a manually enabled [local HTTP API](#local-http-api) session.
 
 ## /1pass workflow
 
@@ -132,7 +135,7 @@ Examples use synthetic titles and documentation-only hosts, not real accounts:
 /1pass use demo-api for authorized task
 ~~~
 
-The workflow is deliberately ordered:
+Recommended safety steps (the skill alone does not enforce them):
 
 1. **Summary first:** search for demo-server; show the matching title, kind and non-secret identity/host summary, not the password.
 2. **Disambiguate:** if several entries match, let the user choose an id/title and the intended target. Do not guess across vaults or similarly named servers.
@@ -149,6 +152,26 @@ Example model-tool sequence (illustrative arguments, not an automatic connection
 
 For an installed CLI, dsh-vault get demo-server --field host reads exactly that field. Secret fields belong inside the authorized consuming process. --mask is only a partial preview: it can retain prefixes and leave custom/metadata values readable; it is not a secret-free existence test. If the safe chosen-id read is denied or unavailable, stop rather than falling back to vault_fill or a broad export.
 A skill supplies guidance, not a new authorization boundary, network tool or bypass for locked/readonly vaults.
+
+## Local HTTP API
+
+The API is off by default and listens only at `http://127.0.0.1:17831`. Unlock the intended vault and open **Settings → Password Manager (1pass) → Settings → Local HTTP API**. Set **Duration (hours)** and select **Start**. The default is `1` hour, not a maximum. Use `0.5` for 30 minutes, `2` for two hours, or `0` for no time limit.
+
+Programs running under your OS account can read standard entries during this session. Even with `0`, **Stop now**, locking or switching vaults, or exiting the host process revokes access. Restarting does not resume the session.
+
+Point the client’s `DSH_HOME` at the service’s DSH data root (not its `vault` subdirectory). The `local` commands use the active session without asking for the master password again. Check the service, then replace `<id>` with the ID from the search results:
+
+~~~text
+curl --noproxy "*" http://127.0.0.1:17831/health
+dsh-vault local health
+dsh-vault local search demo-server
+dsh-vault local get <id> --fields host,username
+dsh-vault local totp <id>
+~~~
+
+`/health` checks availability only, not authorization. If the global command is unavailable, run `node lib/cli.js local ...` from the unpacked package directory. Request a code only when needed. Never print or save the session token. Keep master passwords and one-time codes out of logs and scripts.
+
+**Standalone alternative to the GUI:** `dsh-vault serve [--hours N] [--vault name] [--password-stdin]` unlocks once and serves a read-only snapshot in the foreground. Omit `--hours` for one hour or run `dsh-vault serve --hours 0` for no time limit. The Windows launcher prompts for hours. **This process does not inherit the GUI’s unlock state or stop when you lock or switch vaults in the GUI.** Press `Ctrl+C` to stop. If the source changes or disappears, reads fail until you restart with a valid source. See the [local API guide](<docs/local-api.md>).
 
 ## Credential model
 
@@ -336,7 +359,7 @@ Do not enable shell tracing, print command substitutions, or capture a secret co
 
 ### Standalone master-password inputs
 
-The CLI resolves **--password-stdin → DSH_VAULT_MASTER_PASSWORD → DSH_VAULT_PASSWORD → interactive hidden prompt**. Without a TTY and without an explicit source it fails. It does not read plugin configuration, use the GUI's runtime key or automatically query OS keychain custody.
+For direct file access, the CLI resolves **--password-stdin → DSH_VAULT_MASTER_PASSWORD → DSH_VAULT_PASSWORD → interactive hidden prompt**. Without a TTY and without an explicit source it fails. It does not read plugin configuration, use the GUI's runtime key or automatically query OS keychain custody.
 Use an authorized secret provider/input mechanism, never a literal master password in shell history, a screenshot, chat or committed script. Environment values can be inherited by child processes and seen by same-user tooling; stdin is not a claim of process isolation.
 --vault selects a named vault; --path selects a specific vault document. DSH_HOME determines the default home, then vault/default.json. Selecting another file does not authorize reading another user's vault.
 

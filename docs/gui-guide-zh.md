@@ -2,7 +2,7 @@
 
 [English](<gui-guide.md>) | [简体中文](<gui-guide-zh.md>) · [项目说明](<../README-zh.md>)
 
-本指南描述**当前 1.12.2 源码工作台**，不表示该版本已经发布 GitHub Release、上架 npm，或已完成真实云账号测试。
+本指南描述**当前 1.13.0 源码工作台**，不表示该版本已经发布 GitHub Release、上架 npm，或已完成真实云账号测试。
 打开 **DSH 设置 → 密码管理(1pass)**；英文入口是 **Settings → Password Manager (1pass)**。
 软件包／插件名为 **dsh-vault**；“1pass” 是本项目名称，不是商业 1Password。
 
@@ -59,7 +59,7 @@
 - **锁定密码库**后，需要重新打开才能继续读取／修改；在设置中选自动锁定间隔。
 - 宿主重启会失去仅运行时保存的 GUI 解锁材料；需重新输入，或使用你主动配置的环境变量部署。
 - 改语言／主题不会解密或迁移库。
-- 单独启动的 CLI 不会自动取得 GUI 内存密钥，必须有自己的已授权密码输入。
+- 直接打开库文件的 CLI 不会取得 GUI 内存密钥，需单独输入主密码。`local` 命令可使用手动开启的[本机 HTTP API](#本机-http-api) 会话。
 - 不要把主密码粘贴进聊天／问题报告，也不要写进仓库配置行。
 
 **预期结果：** 工作台加载摘要，显示真实活动库；解锁失败应保持失败状态，不能被助手描述成成功。
@@ -374,6 +374,26 @@ Git 出错先看**受管工作目录事实**。重新关联只改 origin；确�
 4. 删除必须有明确意图；default 库受保护。删后重建相同名称不会自动继承旧上传授权。
 5. 破坏性库操作前备份；条目回收站不能单独恢复被永久删除的库文件。
 
+### 本机 HTTP API
+
+默认关闭，固定地址为 `http://127.0.0.1:17831`。解锁目标库后，进入 **设置 → 密码管理(1pass) → 设置 → 本机 HTTP API**，填写「开放时长（小时）」，点击「开启」。默认 `1` 小时，不是上限。填 `0.5` 开放 30 分钟，填 `2` 开放两小时，填 `0` 则不限时。
+
+同一操作系统账户下的程序可在本次会话中读取普通条目。即使填 `0`，点击**立即停止**、锁库、切库或退出宿主进程仍会撤销授权，重启后不会自动恢复。
+
+客户端的 `DSH_HOME` 应指向服务所在的 DSH 数据根目录（不是 `vault` 子目录）。`local` 命令使用当前会话，不需要再次输入主密码。先检查服务状态，再用搜索结果中的 ID 替换 `<id>`：
+
+~~~text
+curl --noproxy "*" http://127.0.0.1:17831/health
+dsh-vault local health
+dsh-vault local search demo-server
+dsh-vault local get <id> --fields host,username
+dsh-vault local totp <id>
+~~~
+
+`/health` 仅检查服务是否在线，不验证读取权限。没有全局命令时，在解包目录用 `node lib/cli.js local ...`。仅在需要时获取验证码，不要打印或保存会话令牌，也不要把主密码或验证码写入日志或脚本。
+
+**独立启动（与 GUI 二选一）：** `dsh-vault serve [--hours N] [--vault name] [--password-stdin]` 解锁一次，在前台提供只读快照。省略 `--hours` 默认开放 1 小时；`dsh-vault serve --hours 0` 不限时。Windows 启动器会询问开放小时数。**独立服务不继承 GUI 解锁状态，也不会随 GUI 锁库或切库而停止**。按 `Ctrl+C` 可停止服务。源文件变化或消失后会拒绝读取，需使用有效的源文件重启服务。详见[本机 API 文档](<local-api.md>)。
+
 ### 访问与捕获
 
 | 设置 | 含义 |
@@ -486,7 +506,7 @@ DSH 宿主管理外层设置窗口，浏览器／OS 也可能保留快捷键。�
 遵循**摘要 → 消歧 → 选定 ID、即时最小字段 → 已授权消费程序 → 验证真实结果**。
 不要用匹配直取／整条读取绕过被拒绝或不可用的安全读取；搜索成功不能说“SSH 已连接”。
 已安装 CLI 的 dsh-vault get demo-server --field host 仅取单个元数据字段；秘密由消费程序内部读取，不记录 stdout、不放 URL／进程参数。
-CLI 主密码来源为 --password-stdin、DSH_VAULT_MASTER_PASSWORD、DSH_VAULT_PASSWORD、再交互输入，不自动共用 GUI 密钥。
+CLI 直接打开库文件时，主密码来源为 --password-stdin、DSH_VAULT_MASTER_PASSWORD、DSH_VAULT_PASSWORD、再交互输入，不自动共用 GUI 密钥。
 --mask 有时保留前缀，自定义／元数据可能不遮罩；同时给 --all 仍输出完整条目。优先显式 --field 或 env --keys-only，不把遮罩当通用保密屏障。
 [CLI 与环境变量说明](<../README-zh.md#命令行>)有入口、引号与输入要求。
 
